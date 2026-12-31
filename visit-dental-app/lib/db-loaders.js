@@ -33,8 +33,28 @@ export async function loadSettingsObject() {
   return obj
 }
 
-export async function loadMonthlyTreatments(ymOpt) {
+const TREATMENT_PAGE_SIZE = 1000
+
+/** PostgREST は1回1000件で切る。同じ条件で続きを取り、欠けた月の患者を出さない */
+async function fetchAllTreatmentRows(applyFilters) {
   const supabase = getSupabaseAdmin()
+  const all = []
+  let from = 0
+  for (;;) {
+    let q = supabase.from('treatments').select('*').order('id', { ascending: true })
+    if (typeof applyFilters === 'function') q = applyFilters(q)
+    const { data, error } = await q.range(from, from + TREATMENT_PAGE_SIZE - 1)
+    if (error) throw new Error(error.message)
+    const rows = data || []
+    all.push(...rows)
+    if (rows.length < TREATMENT_PAGE_SIZE) break
+    from += TREATMENT_PAGE_SIZE
+    if (from > 200000) break
+  }
+  return all
+}
+
+export async function loadMonthlyTreatments(ymOpt) {
   const sOpt = ymOpt != null ? String(ymOpt).trim() : ''
   const wantAll = sOpt === '*' || sOpt === '__all__' || sOpt.toLowerCase() === 'all'
   const now = new Date()
@@ -42,17 +62,12 @@ export async function loadMonthlyTreatments(ymOpt) {
   const ymDefault = `${jst.getFullYear()}-${String(jst.getMonth() + 1).padStart(2, '0')}`
   const ym = wantAll ? null : /^\d{4}-\d{2}$/.test(sOpt) ? sOpt : ymDefault
 
-  let q = supabase.from('treatments').select('*')
-  if (!wantAll && ym) {
-    q = q.gte('visit_date', `${ym}-01`).lte('visit_date', `${ym}-31`)
-  }
-  const { data, error } = await q
-  if (error) throw new Error(error.message)
-  let rows = data || []
-  if (!wantAll && ym) {
-    rows = rows.filter((t) => visitDateYM(t.visit_date) === ym)
-  }
-  return rows.map(treatmentRowToClient)
+  const rows = await fetchAllTreatmentRows((q) => {
+    if (!wantAll && ym) return q.gte('visit_date', `${ym}-01`).lte('visit_date', `${ym}-31`)
+    return q
+  })
+  const filtered = !wantAll && ym ? rows.filter((t) => visitDateYM(t.visit_date) === ym) : rows
+  return filtered.map(treatmentRowToClient)
 }
 
 export async function loadTreatmentsForDateYmd(dateYmd) {

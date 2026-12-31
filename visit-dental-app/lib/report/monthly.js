@@ -1,7 +1,6 @@
 import {
   formatTimeValueForClient,
   visitDateYMD,
-  visitDateYM,
 } from '../date-utils.js'
 import {
   clinicNameFromSettings,
@@ -197,6 +196,66 @@ export async function getFacilityMonthlyCareReportData([facId, ymOpt]) {
   })
 }
 
+const FIRST_CONSULT_SKIP_ = new Set(['無料検診', '初診', '入院中', '退所', 'ご逝去'])
+
+function treatmentCodes_(treatments) {
+  return String(treatments || '')
+    .split(/[、,]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+/** 初診チップの最古日。無ければ、無料検診だけの日を除いた最古の診療日 */
+export function firstConsultDateFromRows(rows) {
+  const byShoshin = {}
+  const byCountable = {}
+  for (const r of rows || []) {
+    const pid = String(r.patient_id || '')
+    const d = visitDateYMD(r.visit_date)
+    if (!pid || !d) continue
+    const codes = treatmentCodes_(r.treatments)
+    if (codes.includes('初診')) {
+      if (!byShoshin[pid] || d < byShoshin[pid]) byShoshin[pid] = d
+    }
+    if (codes.some((c) => c && !FIRST_CONSULT_SKIP_.has(c))) {
+      if (!byCountable[pid] || d < byCountable[pid]) byCountable[pid] = d
+    }
+  }
+  const out = { ...byShoshin }
+  for (const pid of Object.keys(byCountable)) {
+    if (!out[pid] || byCountable[pid] < out[pid]) out[pid] = byCountable[pid]
+  }
+  return out
+}
+
+async function loadFirstConsultDates(pids) {
+  const ids = [...new Set((pids || []).map((id) => String(id || '')).filter(Boolean))]
+  if (!ids.length) return {}
+  const supabase = getSupabaseAdmin()
+  const slim = []
+  const pageSize = 1000
+  for (let i = 0; i < ids.length; i += 80) {
+    const chunk = ids.slice(i, i + 80)
+    let from = 0
+    for (;;) {
+      const { data, error } = await supabase
+        .from('treatments')
+        .select('patient_id, visit_date, treatments')
+        .in('patient_id', chunk)
+        .order('visit_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + pageSize - 1)
+      if (error) throw new Error(error.message)
+      const rows = data || []
+      slim.push(...rows)
+      if (rows.length < pageSize) break
+      from += pageSize
+      if (from > 200000) break
+    }
+  }
+  return firstConsultDateFromRows(slim)
+}
+
 export async function getFacilityClinicalMonthlyReportData([facId, ymOpt]) {
   const facIdStr = String(facId || '').trim()
   if (!facIdStr) throw new Error('施設を指定してください')
@@ -206,23 +265,15 @@ export async function getFacilityClinicalMonthlyReportData([facId, ymOpt]) {
   if (!fac) throw new Error('施設が見つかりません')
   const patients = await loadPatients(null)
   const settings = await loadSettingsObject()
-  const allRecords = await loadMonthlyTreatments('*')
-  const firstVisit = {}
-  for (const r of allRecords) {
-    const pid = String(r.patient_id)
-    const d = visitDateYMD(r.visit_date)
-    if (!d) continue
-    if (!firstVisit[pid] || d < firstVisit[pid]) firstVisit[pid] = d
-  }
-  const monthRecs = allRecords.filter(
-    (t) => String(t.fac_id) === facIdStr && visitDateYM(t.visit_date) === ym,
-  )
+  // 全履歴を1回で読むと先頭1000件で切れて、その月の患者が0人になる
+  const monthRecs = (await loadMonthlyTreatments(ym)).filter((t) => String(t.fac_id) === facIdStr)
   const byPid = {}
   for (const t of monthRecs) {
     const pid = String(t.patient_id)
     if (!byPid[pid]) byPid[pid] = []
     byPid[pid].push(t)
   }
+  const firstVisit = await loadFirstConsultDates(Object.keys(byPid))
   const patientRows = Object.keys(byPid)
     .map((pid) => {
       const p = patients.find((x) => String(x.id) === pid) || { id: pid }

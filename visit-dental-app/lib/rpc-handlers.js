@@ -3,8 +3,8 @@ import {
   nowJstTimestamp,
   treatmentVisitSlotKey,
   visitDateYMD,
-  visitDateYM,
 } from './date-utils.js'
+import { loadMonthlyTreatments } from './db-loaders.js'
 import { getSupabaseAdmin } from './supabase-admin.js'
 import {
   facilityRowToClient,
@@ -221,25 +221,8 @@ const HANDLERS = {
   },
 
   async getMonthlyRecords([ymOpt]) {
-    const supabase = getSupabaseAdmin()
-    const sOpt = ymOpt != null ? String(ymOpt).trim() : ''
-    const wantAll = sOpt === '*' || sOpt === '__all__' || sOpt.toLowerCase() === 'all'
-    const now = new Date()
-    const jst = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Tokyo' }))
-    const ymDefault = `${jst.getFullYear()}-${String(jst.getMonth() + 1).padStart(2, '0')}`
-    const ym = wantAll ? null : /^\d{4}-\d{2}$/.test(sOpt) ? sOpt : ymDefault
-
-    let q = supabase.from('treatments').select('*')
-    if (!wantAll && ym) {
-      q = q.gte('visit_date', `${ym}-01`).lte('visit_date', `${ym}-31`)
-    }
-    const { data, error } = await q
-    if (error) throw new Error(error.message)
-    let rows = data || []
-    if (!wantAll && ym) {
-      rows = rows.filter((t) => visitDateYM(t.visit_date) === ym)
-    }
-    return JSON.stringify(rows.map(treatmentRowToClient))
+    const rows = await loadMonthlyTreatments(ymOpt)
+    return JSON.stringify(rows)
   },
 
   async saveTreatmentRecord([json]) {
