@@ -1269,7 +1269,7 @@
         <button type="button" class="report-out-btn" onclick="reportOutTap(event, () => openMonthCareReportModal(), '④ 月次帳票を開いています…')">
           <span class="rob-num">④</span>
           <span class="rob-title">ケアマネ向け・月次（平易）</span>
-          <span class="rob-sub">施設・年月・患者 → 4マス下書き・全員一括印刷</span>
+          <span class="rob-sub">施設・年月 → 4マス下書き。保存・印刷するとコメントが⑥の追記へ入る</span>
         </button>
         <button type="button" class="report-out-btn" id="patientPpsBtn" onclick="reportOutTap(event, () => openPatientPpsModal(), '⑤ 患者パーソナルシートを開いています…')">
           <span class="rob-num">⑤</span>
@@ -1279,7 +1279,7 @@
         <button type="button" class="report-out-btn" id="personalSheetBtn" onclick="reportOutTap(event, () => openPersonalSheetModal(), '⑥ 施設月次報告書を開いています…')">
           <span class="rob-num">⑥</span>
           <span class="rob-title">施設月次報告書</span>
-          <span class="rob-sub">施設・年月 → 全患者を3列表に・追記・写真・除外・印刷</span>
+          <span class="rob-sub">施設・年月 → 全患者を3列表に。④保存後は追記にコメントが入る</span>
         </button>
         <button type="button" class="report-out-btn" onclick="reportOutTap(event, () => openKentaiReportModal(), '⑦ 検診票を開いています…')">
           <span class="rob-num">⑦</span>
@@ -2097,7 +2097,7 @@
     <div class="month-care-head-block">
       <div class="modal-title" id="monthCareModalTitle">月次報告（五香様式・4マス）</div>
       <div id="monthCareModalError" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--red-light);border:1px solid #fca5a5;color:#991b1b;font-size:13px;line-height:1.45"></div>
-      <p style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px">日報・帳票タブの<strong>施設・対象年月</strong>で<strong>下書きを再生成</strong>すると、診療記録のある全患者が居室順で4マスプレビューに並びます。印刷しない患者はプレビューで「除外」できます（退所・ご逝去の記録日より前まで）。</p>
+      <p style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px">日報・帳票タブの<strong>施設・対象年月</strong>で<strong>下書きを再生成</strong>すると、診療記録のある全患者が居室順で4マスプレビューに並びます。印刷しない患者はプレビューで「除外」できます（退所・ご逝去の記録日より前まで）。<strong>下書き保存・確定保存・印刷</strong>のあと、各患者のコメント欄の内容が⑥施設月次報告書の<strong>追記</strong>欄にも入ります。</p>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">
         <button type="button" id="monthCareRegenBtn" class="btn btn-secondary" style="flex:1;min-width:140px;font-size:13px;padding:10px" onclick="generateMonthCareDraft()">🔄 下書きを再生成</button>
       </div>
@@ -2187,7 +2187,7 @@
     <div class="fax-daily-modal-scroll-body">
       <div class="modal-title" id="personalSheetModalTitle">施設月次報告書</div>
     <div id="personalSheetModalError" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--red-light);border:1px solid #fca5a5;color:#991b1b;font-size:13px;line-height:1.45"></div>
-    <p style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px">日報・帳票タブの<strong>施設・対象年月</strong>（④と共通）から、その月に診療のあった全患者を<strong>居室順</strong>で一覧表にします。模範PDF（部屋番号／氏名／治療内容）に沿ったレイアウトです。外側をタップしても閉じません。</p>
+    <p style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:10px">日報・帳票タブの<strong>施設・対象年月</strong>（④と共通）から、その月に診療のあった全患者を<strong>居室順</strong>で一覧表にします。模範PDF（部屋番号／氏名／治療内容）に沿ったレイアウトです。④を保存または印刷したあとは、各患者のコメントが<strong>追記</strong>欄に入ります。外側をタップしても閉じません。</p>
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px">
       <button type="button" class="btn btn-secondary" style="flex:1;min-width:140px;font-size:13px;padding:10px" onclick="reloadPersonalSheetFromServer_()">🔄 診療記録から再読み込み</button>
     </div>

@@ -12639,6 +12639,9 @@ async function saveReportArchive_(kind, saveMode, opts) {
   try {
     const res = await docArchiveSaveToCloud_(metaObj, payload, Date.now());
     if (res && res.ok) {
+      if (kind === "monthCare") {
+        try { await syncMonthCareCommentsToPersonalSheet_({ silent: !!opts.silent }); } catch (_) {}
+      }
       if (!opts.silent) {
         const modeLbl = saveMode === "new" ? "別名で保存" : "確定保存（上書き）";
         showToast(`${modeLbl}しました（v${res.version || 1}）`);
@@ -14776,6 +14779,7 @@ function printMonthCareReport() {
     title = `月次報告_${ym}_${pn}${pageSuffix}`.replace(/[\\/:*?"<>|]/g, "_");
   }
   if (openMonthCarePrintWindow_(innerHtml, title, isMatrix)) {
+    void syncMonthCareCommentsToPersonalSheet_({ silent: true });
     rptAfterPrintArchiveAndClearDraft_("monthCare", monthCareDraftKey_());
   }
 }
@@ -15787,7 +15791,7 @@ function migrateLegacyReportButton6_() {
   }
   const subEl = btn.querySelector(".rob-sub");
   if (subEl) {
-    subEl.textContent = "施設・年月 → 全患者を一覧表に・追記・写真・除外";
+    subEl.textContent = "施設・年月 → 全患者を3列表に。④保存後は追記にコメントが入る";
   }
   btn.classList.remove("report-out-btn-muted");
   if (btn.id === "facMonthlyPdfBtn") btn.id = "personalSheetBtn";
@@ -15800,6 +15804,203 @@ function personalSheetDraftKey_() {
   const facId = getReportFacId_() || "";
   const ym = document.getElementById("monthCareYm")?.value || "";
   return facId && ym ? `${facId}_${ym}` : "";
+}
+
+/** ④のコメントを⑥へ渡す控え。印刷で④の下書きが消えても残す */
+const MONTH_CARE_TO_PS_DRAFT_KIND_ = "monthCareToPs";
+
+function monthCareToPsDraftKey_(facId, ym) {
+  const f = facId || getReportFacId_() || "";
+  const y = ym || document.getElementById("monthCareYm")?.value || "";
+  return f && y ? `${f}_${y}` : "";
+}
+
+function monthCarePlainComment_(raw) {
+  return String(raw || "").replace(/\r\n/g, "\n").replace(/\u00a0/g, " ").trim();
+}
+
+function collectMonthCarePatientCommentText_(p) {
+  if (!p) return "";
+  const parts = [];
+  (p.matrix_pages || []).forEach(page => {
+    (page.slots || []).forEach(slot => {
+      const comment = monthCarePlainComment_(slot && slot.comment);
+      if (!comment) return;
+      parts.push({
+        date: String((slot && slot.date_label) || "").trim(),
+        comment
+      });
+    });
+  });
+  if (!parts.length) return "";
+  if (parts.length === 1) return parts[0].comment;
+  return parts.map(x => (x.date ? `${x.date}\n${x.comment}` : x.comment)).join("\n\n");
+}
+
+function collectMonthCareCommentsByPatient_(ctx) {
+  const map = {};
+  if (!ctx) return map;
+  const patients = (ctx.batch_mode && ctx.patients) ? ctx.patients : [ctx];
+  patients.forEach(p => {
+    const id = mcPatientIdKey_(p);
+    const text = collectMonthCarePatientCommentText_(p);
+    if (id && text) map[id] = text;
+  });
+  return map;
+}
+
+function psPlainIncludes_(hay, needle) {
+  const n = notesPlainText_(needle);
+  if (!n) return true;
+  return notesPlainText_(hay).indexOf(n) !== -1;
+}
+
+/**
+ * ⑥の追記欄へ④コメントを入れる。
+ * force=true は④の保存・印刷直後。空欄は埋め、前回④から入れた文は新しい文に差し替える。
+ * ⑥で自分で書いた別文があるときは、同じ文が無ければ下に足す。
+ */
+function mergeMonthCareCommentIntoPsExtra_(p, comment, opts) {
+  const force = !!(opts && opts.force);
+  const next = monthCarePlainComment_(comment);
+  if (!p || !next) return false;
+  const extra = monthCarePlainComment_(p.extra_comment);
+  const prev = monthCarePlainComment_(p._mc_comment_synced);
+  let changed = false;
+  if (!extra) {
+    if (!force && prev) return false;
+    p.extra_comment = next;
+    changed = true;
+  } else if (prev && notesPlainText_(extra) === notesPlainText_(prev)) {
+    if (notesPlainText_(prev) !== notesPlainText_(next)) {
+      p.extra_comment = next;
+      changed = true;
+    }
+  } else if (psPlainIncludes_(extra, next)) {
+    // すでに同じ文がある
+  } else if (prev && extra.indexOf(prev) !== -1) {
+    const replaced = extra.split(prev).join(next);
+    if (replaced !== extra) {
+      p.extra_comment = replaced;
+      changed = true;
+    }
+  } else if (force) {
+    p.extra_comment = extra + "\n" + next;
+    changed = true;
+  } else {
+    return false;
+  }
+  if (monthCarePlainComment_(p._mc_comment_synced) !== next) {
+    p._mc_comment_synced = next;
+    changed = true;
+  }
+  p._show_extra = true;
+  return changed;
+}
+
+function applyMonthCareCommentsToPersonalSheetContext_(ctx, comments, opts) {
+  if (!ctx || !comments) return false;
+  let changed = false;
+  (ctx.patients || []).forEach(p => {
+    const id = String(p.patient_id || "");
+    const comment = comments[id];
+    if (!comment) return;
+    if (mergeMonthCareCommentIntoPsExtra_(p, comment, opts)) changed = true;
+    else if (monthCarePlainComment_(comment) && monthCarePlainComment_(p.extra_comment)) {
+      p._show_extra = true;
+    }
+  });
+  return changed;
+}
+
+function readMonthCareCommentsSidecar_(facId, ym) {
+  const key = monthCareToPsDraftKey_(facId, ym);
+  if (!key) return null;
+  const payload = rptLoadDraft_(MONTH_CARE_TO_PS_DRAFT_KIND_, key);
+  return payload && payload.comments ? payload.comments : null;
+}
+
+function applyStoredMonthCareCommentsToPersonalSheet_(ctx, opts) {
+  if (!ctx) return false;
+  const comments = readMonthCareCommentsSidecar_(ctx.facility_id, ctx.ym);
+  if (!comments) return false;
+  return applyMonthCareCommentsToPersonalSheetContext_(ctx, comments, opts);
+}
+
+async function persistMonthCareCommentsSidecar_(facId, ym, comments) {
+  const key = monthCareToPsDraftKey_(facId, ym);
+  if (!key) return { local: false, cloud: false };
+  return rptSaveDraftAsync_(MONTH_CARE_TO_PS_DRAFT_KIND_, key, {
+    facility_id: facId,
+    ym,
+    comments: comments || {}
+  });
+}
+
+async function updatePersonalSheetDraftWithMonthCareComments_(facId, ym, comments) {
+  const key = facId && ym ? `${facId}_${ym}` : "";
+  if (!key || !comments) return false;
+  let draft = rptLoadDraft_("personalSheet", key);
+  if (!draft) {
+    try { draft = await rptLoadDraftAsync_("personalSheet", key); } catch (_) { draft = null; }
+  }
+  if (!draft || !draft.context) return false;
+  const ctx = {
+    ...draft.context,
+    patients: (draft.context.patients || []).map(p => normalizePersonalSheetPatientRow_(p, { preserveBody: true }))
+  };
+  applyMonthCareCommentsToPersonalSheetContext_(ctx, comments, { force: true });
+  await rptSaveDraftAsync_("personalSheet", key, { context: ctx });
+  return true;
+}
+
+async function syncMonthCareCommentsToPersonalSheet_(opts) {
+  opts = opts || {};
+  if (!lastMonthCareContext) return false;
+  const prev = document.getElementById("monthCarePreviewInner");
+  if (prev) rptPullEdits_(prev, lastMonthCareContext);
+  const facId = lastMonthCareContext.facility_id || getReportFacId_() || "";
+  const ym = lastMonthCareContext.ym || document.getElementById("monthCareYm")?.value || "";
+  if (!facId || !ym) return false;
+  const comments = collectMonthCareCommentsByPatient_(lastMonthCareContext);
+  await persistMonthCareCommentsSidecar_(facId, ym, comments);
+
+  const psModal = document.getElementById("personalSheetModal");
+  const psOpen = !!(psModal && psModal.classList.contains("show"));
+  if (psOpen && lastPersonalSheetContext
+      && String(lastPersonalSheetContext.facility_id || facId) === String(facId)
+      && String(lastPersonalSheetContext.ym || ym) === String(ym)) {
+    psPullPersonalSheetEdits_();
+    applyMonthCareCommentsToPersonalSheetContext_(lastPersonalSheetContext, comments, { force: true });
+    paintPersonalSheetPreview_(lastPersonalSheetContext);
+    const psKey = personalSheetDraftKey_();
+    if (psKey) rptSaveDraft_("personalSheet", psKey, { context: lastPersonalSheetContext });
+  } else {
+    await updatePersonalSheetDraftWithMonthCareComments_(facId, ym, comments);
+  }
+  if (!opts.silent) {
+    const n = Object.keys(comments).length;
+    if (n) showToast(`④のコメントを⑥の追記欄へ反映しました（${n}名）`);
+  }
+  return true;
+}
+
+async function loadMonthCareCommentsSidecarThenApplyToOpenPs_() {
+  const facId = getReportFacId_() || (lastPersonalSheetContext && lastPersonalSheetContext.facility_id) || "";
+  const ym = document.getElementById("monthCareYm")?.value || (lastPersonalSheetContext && lastPersonalSheetContext.ym) || "";
+  const key = monthCareToPsDraftKey_(facId, ym);
+  if (!key) return;
+  let payload = null;
+  try { payload = await rptLoadDraftAsync_(MONTH_CARE_TO_PS_DRAFT_KIND_, key); } catch (_) {}
+  const comments = (payload && payload.comments) ? payload.comments : readMonthCareCommentsSidecar_(facId, ym);
+  if (!comments || !lastPersonalSheetContext) return;
+  if (String(lastPersonalSheetContext.facility_id || facId) !== String(facId)) return;
+  if (String(lastPersonalSheetContext.ym || ym) !== String(ym)) return;
+  const psModal = document.getElementById("personalSheetModal");
+  if (!psModal || !psModal.classList.contains("show")) return;
+  psPullPersonalSheetEdits_();
+  const changed = applyMonthCareCommentsToPersonalSheetContext_(lastPersonalSheetContext, comments, { force: false });
+  if (changed) paintPersonalSheetPreview_(lastPersonalSheetContext);
 }
 
 function notesForPersonalSheetBody_(raw) {
@@ -15933,6 +16134,9 @@ function normalizePersonalSheetPatientRow_(p, opts) {
   };
   if (p._show_extra) out._show_extra = true;
   if (p._body_user_edited) out._body_user_edited = true;
+  if (p._mc_comment_synced != null && String(p._mc_comment_synced).trim()) {
+    out._mc_comment_synced = String(p._mc_comment_synced);
+  }
   return out;
 }
 
@@ -16566,7 +16770,9 @@ function tryApplyPersonalSheetPreviewDraft_(draft) {
 
 function applyPersonalSheetDraftPayload_(draft, toastMsg) {
   if (!tryApplyPersonalSheetPreviewDraft_(draft) || !personalSheetDraftHasDisplayablePreview_(draft)) return false;
+  applyStoredMonthCareCommentsToPersonalSheet_(lastPersonalSheetContext, { force: false });
   paintPersonalSheetPreview_(lastPersonalSheetContext);
+  void loadMonthCareCommentsSidecarThenApplyToOpenPs_();
   if (toastMsg) showToast(toastMsg);
   return true;
 }
@@ -16991,8 +17197,10 @@ function reloadPersonalSheetFromServer_() {
     }
     lastPersonalSheetContext = normalizePersonalSheetFromApi_(data);
     psApplyFacilityNoteTo_(lastPersonalSheetContext, keptNote);
+    applyStoredMonthCareCommentsToPersonalSheet_(lastPersonalSheetContext, { force: false });
     syncPersonalSheetClinicFields_(lastPersonalSheetContext);
     paintPersonalSheetPreview_(lastPersonalSheetContext);
+    void loadMonthCareCommentsSidecarThenApplyToOpenPs_();
     showToast(`全${data.patient_count}名を反映しました（居室順）`);
   }).catch(e => {
     personalSheetGasPending = false;
@@ -17037,6 +17245,7 @@ function openPersonalSheetModal() {
     onGenerate: reloadPersonalSheetFromServer_,
     showLoading: showPersonalSheetPreviewLoading_
   });
+  void loadMonthCareCommentsSidecarThenApplyToOpenPs_();
 }
 
 function closePersonalSheetModal() {
@@ -23341,6 +23550,7 @@ function saveMonthCarePreviewDraft_() {
     context: lastMonthCareContext,
     body: document.getElementById("monthCareBodyTa")?.value || ""
   }));
+  void syncMonthCareCommentsToPersonalSheet_({ silent: false });
 }
 
 function saveClinicalMonthlyPreviewDraft_() {

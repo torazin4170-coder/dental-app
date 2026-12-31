@@ -696,6 +696,65 @@ test.describe('regression smoke — DOM shell', () => {
     expect(ok).toBe(true)
   })
 
+  test('month care comments copy into personal sheet extra field', async ({ page }) => {
+    await page.goto('/')
+    await page.waitForFunction(
+      () => {
+        const boot = document.getElementById('boot-loading')
+        return !boot || boot.style.display === 'none'
+      },
+      { timeout: 45_000 },
+    )
+    const ok = await page.evaluate(() => {
+      const w = window as unknown as {
+        collectMonthCareCommentsByPatient_?: (ctx: unknown) => Record<string, string>
+        mergeMonthCareCommentIntoPsExtra_?: (p: Record<string, unknown>, comment: string, opts?: { force?: boolean }) => boolean
+        applyMonthCareCommentsToPersonalSheetContext_?: (ctx: unknown, comments: Record<string, string>, opts?: { force?: boolean }) => boolean
+        buildPersonalSheetGridDocumentHtml_?: (ctx: unknown, forPrint: boolean) => string
+      }
+      if (typeof w.collectMonthCareCommentsByPatient_ !== 'function') return false
+      if (typeof w.mergeMonthCareCommentIntoPsExtra_ !== 'function') return false
+      if (typeof w.applyMonthCareCommentsToPersonalSheetContext_ !== 'function') return false
+      const comments = w.collectMonthCareCommentsByPatient_({
+        batch_mode: true,
+        patients: [{
+          patient_id: 'p1',
+          matrix_pages: [{
+            slots: [
+              { date_label: '12月3日', comment: '口腔内は安定しています。' },
+              { date_label: '12月17日', comment: '義歯の清掃を続けます。' },
+              { date_label: '', comment: '   ' },
+            ],
+          }],
+        }],
+      })
+      const combined = comments.p1 || ''
+      const p: Record<string, unknown> = { patient_id: 'p1', extra_comment: '' }
+      w.mergeMonthCareCommentIntoPsExtra_(p, combined, { force: true })
+      const filled = String(p.extra_comment || '')
+      const p2: Record<string, unknown> = { patient_id: 'p1', extra_comment: '施設へのひとこと', _mc_comment_synced: '' }
+      w.mergeMonthCareCommentIntoPsExtra_(p2, '口腔内は安定しています。', { force: true })
+      const appended = String(p2.extra_comment || '')
+      const ctx = {
+        facility_name: 'テスト施設',
+        ym: '2026-12',
+        patients: [{ patient_id: 'p1', room: '101', name: '山田', body: '12/3  口腔ケア', extra_comment: '', photos: [], visits: [] }],
+      }
+      w.applyMonthCareCommentsToPersonalSheetContext_(ctx, { p1: '口腔内は安定しています。' }, { force: true })
+      const html = typeof w.buildPersonalSheetGridDocumentHtml_ === 'function'
+        ? w.buildPersonalSheetGridDocumentHtml_(ctx, true)
+        : ''
+      return combined.includes('12月3日') && combined.includes('口腔内は安定しています。')
+        && combined.includes('12月17日') && combined.includes('義歯の清掃を続けます。')
+        && filled.includes('口腔内は安定しています。')
+        && appended.includes('施設へのひとこと') && appended.includes('口腔内は安定しています。')
+        && String((ctx.patients[0] as { extra_comment?: string }).extra_comment || '').includes('口腔内は安定しています。')
+        && html.includes('口腔内は安定しています。')
+        && html.includes('12/3')
+    })
+    expect(ok).toBe(true)
+  })
+
   test('patient status filters include the ended tag', async ({ page }) => {
     await page.goto('/')
     await page.waitForFunction(
